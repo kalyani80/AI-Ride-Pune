@@ -255,64 +255,55 @@ def weather():
     return get_pune_weather()
 
 
+def _geocode_place(place: str):
+    query = place.strip()
+    if "pune" not in query.lower():
+        query = f"{query}, Pune, India"
+
+    resp = requests.get(
+        "https://nominatim.openstreetmap.org/search",
+        params={"q": query, "format": "json", "limit": 1},
+        headers={"User-Agent": "AI-Ride-Pune/1.0 (student-project@example.com)"},
+        timeout=10,
+    )
+    if resp.status_code != 200:
+        raise HTTPException(status_code=502, detail="Location lookup failed")
+
+    places = resp.json()
+    if not places:
+        raise HTTPException(status_code=404, detail=f"Location not found: {place}")
+
+    return float(places[0]["lat"]), float(places[0]["lon"])
+
+
 @app.post("/route")
 def get_route(data: RouteRequest):
-    if not GOOGLE_MAPS_API_KEY:
-        raise HTTPException(status_code=500, detail="Google Maps API key is not configured")
-
-    url = "https://routes.googleapis.com/directions/v2:computeRoutes"
-    payload = {
-        "origin": {"address": data.pickup},
-        "destination": {"address": data.destination},
-        "travelMode": "DRIVE",
-        "routingPreference": "TRAFFIC_AWARE",
-        "computeAlternativeRoutes": False,
-        "languageCode": "en-IN",
-        "units": "METRIC",
-        "regionCode": "IN",
-    }
-    headers = {
-        "Content-Type": "application/json",
-        "X-Goog-Api-Key": GOOGLE_MAPS_API_KEY,
-        "X-Goog-FieldMask": (
-            "routes.duration,routes.staticDuration,routes.distanceMeters,"
-            "routes.polyline.encodedPolyline,routes.legs.startLocation,routes.legs.endLocation"
-        ),
-    }
-
     try:
-        response = requests.post(url, json=payload, headers=headers, timeout=15)
-        if response.status_code != 200:
-            raise HTTPException(status_code=response.status_code, detail="Google Maps route request failed")
+        pickup_lat, pickup_lng = _geocode_place(data.pickup)
+        destination_lat, destination_lng = _geocode_place(data.destination)
 
-        result = response.json()
-        if not result.get("routes"):
+        osrm_url = (
+            f"https://router.project-osrm.org/route/v1/driving/"
+            f"{pickup_lng},{pickup_lat};{destination_lng},{destination_lat}"
+        )
+        osrm_resp = requests.get(
+            osrm_url,
+            params={"overview": "full", "geometries": "polyline"},
+            timeout=15,
+        )
+        if osrm_resp.status_code != 200:
+            raise HTTPException(status_code=502, detail="Route service request failed")
+
+        osrm_data = osrm_resp.json()
+        routes = osrm_data.get("routes", [])
+        if not routes:
             raise HTTPException(status_code=404, detail="No route found")
 
-        route = result["routes"][0]
-        distance_km = round(route["distanceMeters"] / 1000, 2)
-        duration_seconds = int(float(route["duration"].replace("s", "")))
-        static_seconds = int(float(route["staticDuration"].replace("s", "")))
-        eta_minutes = round(duration_seconds / 60)
-        normal_eta_minutes = round(static_seconds / 60)
-        delay = duration_seconds - static_seconds
-
-        if delay <= 120:
-            traffic = "Light"
-        elif delay <= 600:
-            traffic = "Moderate"
-        else:
-            traffic = "Heavy"
-
-        legs = route.get("legs", [])
-        pickup_lat = pickup_lng = destination_lat = destination_lng = None
-        if legs:
-            start = legs[0].get("startLocation", {}).get("latLng", {})
-            end = legs[-1].get("endLocation", {}).get("latLng", {})
-            pickup_lat = start.get("latitude")
-            pickup_lng = start.get("longitude")
-            destination_lat = end.get("latitude")
-            destination_lng = end.get("longitude")
+        route = routes[0]
+        distance_km = round(route["distance"] / 1000, 2)
+        duration_seconds = int(round(route["duration"]))
+        eta_minutes = max(1, round(duration_seconds / 60))
+        normal_eta_minutes = eta_minutes
 
         return {
             "pickup": data.pickup,
@@ -320,9 +311,9 @@ def get_route(data: RouteRequest):
             "distance_km": distance_km,
             "eta_minutes": eta_minutes,
             "normal_eta_minutes": normal_eta_minutes,
-            "traffic": traffic,
-            "traffic_delay_minutes": round(delay / 60),
-            "polyline": route.get("polyline", {}).get("encodedPolyline"),
+            "traffic": "Normal",
+            "traffic_delay_minutes": 0,
+            "polyline": route.get("geometry"),
             "pickup_lat": pickup_lat,
             "pickup_lng": pickup_lng,
             "destination_lat": destination_lat,
@@ -331,7 +322,7 @@ def get_route(data: RouteRequest):
     except HTTPException:
         raise
     except requests.RequestException as e:
-        raise HTTPException(status_code=500, detail=f"Google Maps request failed: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Routing request failed: {str(e)}")
 
 
 def demand_snapshot(db: Session):
