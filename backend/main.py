@@ -275,6 +275,55 @@ def _geocode_place(place: str):
 
     return float(places[0]["lat"]), float(places[0]["lon"])
 
+def _geocode_place(place: str):
+    query = place.strip()
+    search_q = query if "pune" in query.lower() else f"{query}, Pune, India"
+
+    # 1. Try Nominatim
+    try:
+        resp = requests.get(
+            "https://nominatim.openstreetmap.org/search",
+            params={"q": search_q, "format": "json", "limit": 1},
+            headers={"User-Agent": "AI-Ride-Pune-App/1.0 (https://ai-ride-pune.vercel.app)"},
+            timeout=10,
+        )
+        if resp.status_code == 200 and resp.json():
+            item = resp.json()[0]
+            return float(item["lat"]), float(item["lon"])
+    except requests.RequestException:
+        pass
+
+    # 2. Fallback to Photon (OpenStreetMap)
+    try:
+        resp = requests.get(
+            "https://photon.komoot.io/api/",
+            params={"q": search_q, "limit": 1},
+            timeout=10,
+        )
+        if resp.status_code == 200:
+            features = resp.json().get("features", [])
+            if features:
+                lon, lat = features[0]["geometry"]["coordinates"]
+                return float(lat), float(lon)
+    except requests.RequestException:
+        pass
+
+    # 3. Fallback to Open-Meteo Geocoding
+    resp = requests.get(
+        "https://geocoding-api.open-meteo.com/v1/search",
+        params={"name": query, "count": 5, "language": "en", "format": "json"},
+        timeout=10,
+    )
+    if resp.status_code == 200:
+        results = resp.json().get("results", [])
+        for r in results:
+            if "pune" in str(r.get("admin2", "")).lower() or "pune" in str(r.get("name", "")).lower() or "maharashtra" in str(r.get("admin1", "")).lower():
+                return float(r["latitude"]), float(r["longitude"])
+        if results:
+            return float(results[0]["latitude"]), float(results[0]["longitude"])
+
+    raise HTTPException(status_code=404, detail=f"Location not found: {place}")
+
 
 @app.post("/route")
 def get_route(data: RouteRequest):
