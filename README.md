@@ -1,4 +1,4 @@
-# AI-Ride Pune
+# AI-Ride Pune:
 
 Ride booking app for Pune with rider, driver, and manager apps. Google Maps routing, AI fare pricing, OTP start, live tracking, and cash payment.
 
